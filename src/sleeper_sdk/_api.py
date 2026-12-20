@@ -173,6 +173,20 @@ def _projected_points(projection, player_id: str, points_field: str) -> float | 
     return points
 
 
+def _validate_league_status(league: dict, settings: dict) -> None:
+    # Sleeper switches to post_season for fantasy playoffs during the NFL regular season.
+    status = league.get("status")
+    if status in ("in_season", "post_season"):
+        return
+    # A renewed dynasty can retain an editable roster before its rookie draft.
+    if status == "pre_draft" and settings.get("type") == 2:
+        return
+    raise ValueError(
+        f"Unsupported league status {status!r}. Expected an active league, "
+        "fantasy playoffs, or a renewed pre-draft dynasty."
+    )
+
+
 async def _team_snapshot(
     client: httpx.AsyncClient, league_id: str, user_id: str, week: int | None
 ) -> dict:
@@ -207,10 +221,7 @@ async def _team_snapshot(
         raise ValueError(
             "Only Classic redraft, keeper, and dynasty lineups are supported."
         )
-    if league.get("status") != "in_season" and not (
-        league.get("status") == "pre_draft" and settings.get("type") == 2
-    ):
-        raise ValueError("The league must be active, or a renewed pre-draft dynasty.")
+    _validate_league_status(league, settings)
     season = state.get("season")
     if (
         not isinstance(season, str)
@@ -336,11 +347,7 @@ async def _snapshot(client: httpx.AsyncClient, league_id: str, user_id: str) -> 
         raise ValueError(
             "Only Classic redraft, keeper, and dynasty lineups are supported."
         )
-    # A renewed dynasty can retain an editable roster before its rookie draft.
-    if league.get("status") != "in_season" and not (
-        league.get("status") == "pre_draft" and settings.get("type") == 2
-    ):
-        raise ValueError("The league must be active, or a renewed pre-draft dynasty.")
+    _validate_league_status(league, settings)
     season = state.get("season")
     if (
         not isinstance(season, str)
