@@ -401,7 +401,8 @@ props = await player_props("Joe Burrow", season="2026", week=3, team="CIN")
 
 The result maps available full-game stat names, such as `passing_yards`, to
 `value`, `kind`, `source`, and `books`. A `line` is a bookmaker over/under threshold;
-`probability` is the implied chance of at least one touchdown from yes odds.
+`probability` is the implied chance of at least one touchdown, sack, or
+interception from yes odds.
 No matching pregame market returns an empty dictionary. This uses the same
 weekly slate cache as lineup optimization.
 
@@ -484,6 +485,20 @@ starters keep their slots where possible. The call reads
 Sleeper and SportsGameOdds; the latter fetches one
 weekly NFL slate and caches it for ten minutes to limit free-tier usage.
 The cache expires at kickoff if a game starts sooner.
+
+For individual defensive players (`DL`, `LB`, `DB`, and `IDP_FLEX`), the
+optimizer and roster reports calculate `projected_points` from Sleeper's
+weekly defensive stats and the league's `idp_*` weights. Combined, solo,
+and assisted tackles each count when the league awards points for them.
+If no scored defensive projection is available, the generic points field
+remains the fallback.
+
+For ranking, available tackle lines replace the corresponding projections.
+Sacks and interceptions use the chance of at least one as a one-event
+estimate, falling back to the over/under line. Other scored stats, such as
+forced fumbles and passes defended, retain their Sleeper projections.
+Without a scored market, `prop_score` stays `None` and the optimizer ranks
+the defender by projected points. Team defenses (`DEF`) are scored separately.
 
 `set_optimal_lineup` uses the same ranking while keeping starters whose games
 have begun in their current slots. Players from started games cannot enter

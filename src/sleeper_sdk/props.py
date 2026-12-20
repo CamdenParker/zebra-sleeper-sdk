@@ -21,8 +21,17 @@ from typing import Literal, TypedDict
 import httpx
 
 _URL = "https://api.sportsgameodds.com/v2/events"
+_IDP_STAT_FIELDS = {
+    "defense_combinedTackles": "idp_tkl",
+    "defense_soloTackles": "idp_tkl_solo",
+    "defense_assistedTackles": "idp_tkl_ast",
+    "defense_sacks": "idp_sack",
+    "defense_interceptions": "idp_int",
+}
+_IDP_ANYTIME = {"defense_sacks", "defense_interceptions"}
 _STATS = frozenset(
     {
+        *_IDP_STAT_FIELDS,
         "passing_yards",
         "passing_touchdowns",
         "rushing_yards",
@@ -43,8 +52,7 @@ class PropEstimate(TypedDict):
     """A bookmaker proxy for a player's expected full-game stat.
 
     ``kind='line'`` is the posted over/under threshold. ``probability`` is
-    the implied chance of at least one touchdown, used when no useful O/U is
-    posted. It is not an expected number of touchdowns.
+    the implied chance of at least one occurrence, not an expected count.
     """
 
     value: float
@@ -245,7 +253,11 @@ def _add_event_props(markets: WeeklyProps, event: dict) -> None:
         if not isinstance(player, dict) or not isinstance(player.get("name"), str):
             continue
         estimate = _estimate(odd)
-        if estimate is None:
+        if estimate is None or (
+            stat in _IDP_STAT_FIELDS
+            and stat not in _IDP_ANYTIME
+            and estimate["kind"] != "line"
+        ):
             continue
         market = markets.setdefault(
             player_id,
@@ -256,10 +268,9 @@ def _add_event_props(markets: WeeklyProps, event: dict) -> None:
             },
         )
         current = market["props"].get(stat)
-        # An anytime-TD price is more informative than a TD threshold,
-        # including a possible alternate line above 0.5.
+        # For rare events, a yes price distinguishes players with the same 0.5 line.
         if current is None or (
-            stat.endswith("touchdowns")
+            (stat.endswith("touchdowns") or stat in _IDP_ANYTIME)
             and estimate["kind"] == "probability"
             and current["kind"] == "line"
         ):
@@ -413,7 +424,7 @@ async def player_props(
 ) -> dict[str, PropEstimate]:
     """Return available full-game props for one NFL player in a given week.
 
-    Each value says whether it is a bookmaker O/U line or an anytime-TD
+    Each value says whether it is a bookmaker O/U line or an anytime
     probability and lists the available books for that market. For a median,
     these are the books whose lines were used. For SportsGameOdds consensus
     values, the exact contributing set is not exposed. Empty means no

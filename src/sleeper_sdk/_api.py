@@ -1,6 +1,7 @@
 """Private reads from Sleeper's documented, unauthenticated API."""
 
 import asyncio
+import math
 import time
 
 import httpx
@@ -159,10 +160,49 @@ def _fantasy_positions(record: dict, player_id: str) -> list[str]:
     return positions
 
 
-def _projected_points(projection, player_id: str, points_field: str) -> float | None:
+def _finite_number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def _idp_points(
+    projection: object,
+    scoring_settings: object,
+    overrides: dict[str, float] | None = None,
+) -> float | None:
+    """Score individual defense with league weights, replacing only priced stats."""
+    if not isinstance(scoring_settings, dict):
+        return None
+    stats = projection if isinstance(projection, dict) else {}
+    if overrides is not None:
+        stats = {**stats, **overrides}
+    terms = []
+    matched = False
+    for field, raw_value in stats.items():
+        if not isinstance(field, str) or not field.startswith("idp_"):
+            continue
+        weight = _finite_number(scoring_settings.get(field))
+        value = _finite_number(raw_value)
+        if not weight or value is None:
+            continue
+        terms.append(value * weight)
+        # A prop score requires at least one market the league actually scores.
+        if overrides is None or field in overrides:
+            matched = True
+    return math.fsum(terms) if matched else None
+
+
+def _projected_points(
+    projection, player_id: str, points_field: str, scoring_settings: object = None
+) -> float | None:
     """One projection record's points for the field, or None without a value."""
     points = None
     if isinstance(projection, dict):
+        # Generic PPR totals omit the league's individual defensive scoring.
+        idp = _idp_points(projection, scoring_settings)
+        if idp is not None:
+            return idp
         value = projection.get(points_field)
         if value is not None:
             if isinstance(value, bool) or not isinstance(value, (int, float)):

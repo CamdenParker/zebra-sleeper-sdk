@@ -9,6 +9,7 @@ import httpx
 
 from ._api import (
     _editable_week,
+    _fantasy_positions,
     _get,
     _players,
     _projected_points,
@@ -16,8 +17,8 @@ from ._api import (
     _team_snapshot,
 )
 from .optimize import _projection_stat
-from .props import _props_for_player, _week_props
-from .team import _full_name, _points_field
+from .props import _IDP_STAT_FIELDS, _props_for_player, _week_props
+from .team import _FLEX_ELIGIBLE, _full_name, _points_field
 
 _REPORT_STATS = {
     "QB": (
@@ -98,7 +99,8 @@ async def team_props(
             )
             markets, _ = slate
 
-    points_field = _points_field(snapshot["league"].get("scoring_settings"), scoring)
+    scoring_settings = snapshot["league"].get("scoring_settings")
+    points_field = _points_field(scoring_settings, scoring)
     report = []
     for player_id in snapshot["roster"]["players"]:
         record = players.get(player_id)
@@ -115,6 +117,10 @@ async def team_props(
         )
         projection = projections.get(player_id)
         stats = dict.fromkeys((*_REPORT_STATS.get(position or "", ()), *sorted(props)))
+        if _FLEX_ELIGIBLE["IDP_FLEX"].intersection(
+            _fantasy_positions(record, player_id)
+        ):
+            stats.update(dict.fromkeys(_IDP_STAT_FIELDS))
         report.append(
             {
                 "player_id": player_id,
@@ -122,7 +128,7 @@ async def team_props(
                 "team": team if isinstance(team, str) else None,
                 "position": position,
                 "projected_points": _projected_points(
-                    projection, player_id, points_field
+                    projection, player_id, points_field, scoring_settings
                 ),
                 "stats": {
                     stat: {

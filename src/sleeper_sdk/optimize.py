@@ -1,7 +1,6 @@
 """The optimal weekly lineup: computed read-only, then applied via verified swaps."""
 
 import asyncio
-import math
 from pathlib import Path
 
 import httpx
@@ -9,7 +8,9 @@ import httpx
 from ._api import (
     _editable_week,
     _fantasy_positions,
+    _finite_number,
     _get,
+    _idp_points,
     _lineup_slots,
     _players,
     _projected_points,
@@ -20,6 +21,7 @@ from ._api import (
 from .auth import DEFAULT_AUTH_PATH
 from .lineup import _apply_swaps
 from .props import (
+    _IDP_STAT_FIELDS,
     PropEstimate,
     WeeklyProps,
     _props_for_player,
@@ -29,6 +31,7 @@ from .team import _FLEX_ELIGIBLE, _POINTS_FIELDS, _full_name, _points_field
 
 _SCORING = {field: variant for variant, field in _POINTS_FIELDS.items()}
 _STAT_FIELDS = {
+    **_IDP_STAT_FIELDS,
     "passing_yards": "pass_yd",
     "passing_touchdowns": "pass_td",
     "rushing_yards": "rush_yd",
@@ -53,17 +56,8 @@ _DEFAULT_WEIGHTS = {
 
 
 def _stat_number(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    number = float(value)
-    return number if math.isfinite(number) and number >= 0 else None
-
-
-def _weight_number(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    number = float(value)
-    return number if math.isfinite(number) else None
+    number = _finite_number(value)
+    return number if number is not None and number >= 0 else None
 
 
 def _projection_stat(projection: object, stat: str) -> float | None:
@@ -137,7 +131,7 @@ def _scoring_weights(scoring_settings: object, scoring: str | None) -> dict[str,
     settings = scoring_settings if isinstance(scoring_settings, dict) else {}
     resolved = _DEFAULT_WEIGHTS.copy()
     for field in resolved:
-        value = _weight_number(settings.get(field))
+        value = _finite_number(settings.get(field))
         if value is not None:
             resolved[field] = value
     if scoring is not None:
@@ -148,7 +142,7 @@ def _scoring_weights(scoring_settings: object, scoring: str | None) -> dict[str,
 def _reception_bonus(scoring_settings: object, position: str) -> float:
     if not isinstance(scoring_settings, dict):
         return 0.0
-    return _weight_number(scoring_settings.get(f"bonus_rec_{position.lower()}")) or 0.0
+    return _finite_number(scoring_settings.get(f"bonus_rec_{position.lower()}")) or 0.0
 
 
 def _qb_prop_score(
@@ -252,6 +246,23 @@ def _rb_prop_score(
     )
 
 
+def _idp_prop_score(
+    props: dict[str, PropEstimate], projection: object, scoring_settings: object
+) -> float | None:
+    # Use yes probabilities as a one-event proxy for sacks and interceptions.
+    # Tackle markets are always lines. Each category has its own league weight.
+    overrides = {
+        field: props[stat]["value"]
+        for stat, field in _IDP_STAT_FIELDS.items()
+        if stat in props
+    }
+    if "idp_tkl_solo" in overrides and "idp_tkl_ast" in overrides:
+        overrides.setdefault(
+            "idp_tkl", overrides["idp_tkl_solo"] + overrides["idp_tkl_ast"]
+        )
+    return _idp_points(projection, scoring_settings, overrides)
+
+
 def _composite_prop_score(
     position: str,
     props: dict[str, PropEstimate],
@@ -319,21 +330,28 @@ def _candidates(
         props = _props_for_player(
             markets, full_name, team if isinstance(team, str) else None
         )
+        positions = frozenset(_fantasy_positions(record, player_id))
+        projection = projections.get(player_id)
+        prop_score = None
+        if positions & _FLEX_ELIGIBLE["IDP_FLEX"]:
+            prop_score = _idp_prop_score(props, projection, scoring_settings)
+        if prop_score is None:
+            prop_score = _composite_prop_score(
+                position if isinstance(position, str) else "",
+                props,
+                projection,
+                scoring_settings,
+                scoring,
+            )
         rows.append(
             {
                 "player_id": player_id,
                 "full_name": full_name,
                 "team": team.upper() if isinstance(team, str) else None,
-                "positions": frozenset(_fantasy_positions(record, player_id)),
-                "prop_score": _composite_prop_score(
-                    position if isinstance(position, str) else "",
-                    props,
-                    projections.get(player_id),
-                    scoring_settings,
-                    scoring,
-                ),
+                "positions": positions,
+                "prop_score": prop_score,
                 "projected_points": _projected_points(
-                    projections.get(player_id), player_id, points_field
+                    projection, player_id, points_field, scoring_settings
                 ),
             }
         )
@@ -520,7 +538,9 @@ async def optimal_lineup(
     missing markets; it is `None` without a relevant prop. Players rank first
     by prop score when available, otherwise Sleeper projected points, with
     missing scores last and Sleeper projected points breaking ties. The returned
-    `total_projected_points` always sums Sleeper projections. `week` defaults
+    For individual defenders, league IDP weights apply to both the projected
+    stats and the prop-informed score. `total_projected_points` always sums
+    projections without sportsbook adjustments. `week` defaults
     to Sleeper's current editable lineup week (the same week
     `set_optimal_lineup` applies) and may be any
     week from 1 to 18; `scoring` selects the points variant like `team`.

@@ -105,7 +105,8 @@ async def team(
         )
         league, roster = snapshot["league"], snapshot["roster"]
         slots = list(dict.fromkeys(_lineup_slots(league)))
-        points_field = _points_field(league.get("scoring_settings"), scoring)
+        scoring_settings = league.get("scoring_settings")
+        points_field = _points_field(scoring_settings, scoring)
         current: dict[str, str] = {}
         if starters is not None:
             lineup_slots = _lineup_slots(league)
@@ -129,7 +130,7 @@ async def team(
                 )
             positions = _fantasy_positions(record, player_id)
             points = _projected_points(
-                projections.get(player_id), player_id, points_field
+                projections.get(player_id), player_id, points_field, scoring_settings
             )
             slot = current.get(player_id)
             if slot is None and starters is not None:
