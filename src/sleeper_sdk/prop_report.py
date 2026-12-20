@@ -12,12 +12,12 @@ from ._api import (
     _fantasy_positions,
     _get,
     _players,
-    _projected_points,
     _projections,
     _team_snapshot,
 )
+from ._scoring import _DEF_FIELDS, _projected_points
 from .optimize import _projection_stat
-from .props import _IDP_STAT_FIELDS, _props_for_player, _week_props
+from .props import _IDP_STAT_FIELDS, _KICKER_STATS, _props_for_player, _week_props
 from .team import _FLEX_ELIGIBLE, _full_name, _points_field
 
 _REPORT_STATS = {
@@ -113,10 +113,18 @@ async def team_props(
         raw_position = record.get("position")
         position = raw_position if isinstance(raw_position, str) else None
         props = _props_for_player(
-            markets, full_name, team if isinstance(team, str) else None
+            markets,
+            full_name,
+            team if isinstance(team, str) else None,
+            position=position,
         )
         projection = projections.get(player_id)
-        stats = dict.fromkeys((*_REPORT_STATS.get(position or "", ()), *sorted(props)))
+        fields = _REPORT_STATS.get(position or "", ())
+        if position == "K":
+            fields = _KICKER_STATS
+        elif position == "DEF":
+            fields = tuple(_DEF_FIELDS)
+        stats = dict.fromkeys((*fields, *sorted(props)))
         if _FLEX_ELIGIBLE["IDP_FLEX"].intersection(
             _fantasy_positions(record, player_id)
         ):
@@ -128,7 +136,11 @@ async def team_props(
                 "team": team if isinstance(team, str) else None,
                 "position": position,
                 "projected_points": _projected_points(
-                    projection, player_id, points_field, scoring_settings
+                    projection,
+                    player_id,
+                    points_field,
+                    scoring_settings,
+                    position=position,
                 ),
                 "stats": {
                     stat: {

@@ -8,20 +8,25 @@ import httpx
 from ._api import (
     _editable_week,
     _fantasy_positions,
-    _finite_number,
     _get,
-    _idp_points,
     _lineup_slots,
     _players,
-    _projected_points,
     _projections,
     _snapshot,
     _team_snapshot,
+)
+from ._scoring import (
+    _DEF_FIELDS,
+    _finite_number,
+    _idp_points,
+    _projected_points,
+    _special_teams_points,
 )
 from .auth import DEFAULT_AUTH_PATH
 from .lineup import _apply_swaps
 from .props import (
     _IDP_STAT_FIELDS,
+    _KICKER_FIELDS,
     PropEstimate,
     WeeklyProps,
     _props_for_player,
@@ -32,6 +37,8 @@ from .team import _FLEX_ELIGIBLE, _POINTS_FIELDS, _full_name, _points_field
 _SCORING = {field: variant for variant, field in _POINTS_FIELDS.items()}
 _STAT_FIELDS = {
     **_IDP_STAT_FIELDS,
+    **_KICKER_FIELDS,
+    **_DEF_FIELDS,
     "passing_yards": "pass_yd",
     "passing_touchdowns": "pass_td",
     "rushing_yards": "rush_yd",
@@ -63,6 +70,10 @@ def _stat_number(value: object) -> float | None:
 def _projection_stat(projection: object, stat: str) -> float | None:
     if not isinstance(projection, dict):
         return None
+    if stat == "kicking_totalPoints":
+        fgm = _stat_number(projection.get("fgm"))
+        xpm = _stat_number(projection.get("xpm"))
+        return 3 * fgm + xpm if fgm is not None and xpm is not None else None
     field = _STAT_FIELDS.get(stat)
     return _stat_number(projection.get(field)) if field is not None else None
 
@@ -326,18 +337,26 @@ def _candidates(
             )
         full_name = _full_name(record, player_id)
         position = record.get("position")
+        position = position if isinstance(position, str) else ""
         team = record.get("team")
         props = _props_for_player(
-            markets, full_name, team if isinstance(team, str) else None
+            markets,
+            full_name,
+            team if isinstance(team, str) else None,
+            position=position,
         )
         positions = frozenset(_fantasy_positions(record, player_id))
         projection = projections.get(player_id)
         prop_score = None
-        if positions & _FLEX_ELIGIBLE["IDP_FLEX"]:
+        if position in ("K", "DEF"):
+            prop_score = _special_teams_points(
+                position, projection, scoring_settings, props
+            )
+        elif positions & _FLEX_ELIGIBLE["IDP_FLEX"]:
             prop_score = _idp_prop_score(props, projection, scoring_settings)
         if prop_score is None:
             prop_score = _composite_prop_score(
-                position if isinstance(position, str) else "",
+                position,
                 props,
                 projection,
                 scoring_settings,
@@ -351,7 +370,11 @@ def _candidates(
                 "positions": positions,
                 "prop_score": prop_score,
                 "projected_points": _projected_points(
-                    projection, player_id, points_field, scoring_settings
+                    projection,
+                    player_id,
+                    points_field,
+                    scoring_settings,
+                    position=position,
                 ),
             }
         )
@@ -538,8 +561,8 @@ async def optimal_lineup(
     missing markets; it is `None` without a relevant prop. Players rank first
     by prop score when available, otherwise Sleeper projected points, with
     missing scores last and Sleeper projected points breaking ties. The returned
-    For individual defenders, league IDP weights apply to both the projected
-    stats and the prop-informed score. `total_projected_points` always sums
+    For kickers, team defenses and individual defenders, league weights apply
+    to both projections and prop scores. `total_projected_points` always sums
     projections without sportsbook adjustments. `week` defaults
     to Sleeper's current editable lineup week (the same week
     `set_optimal_lineup` applies) and may be any

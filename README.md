@@ -401,8 +401,8 @@ props = await player_props("Joe Burrow", season="2026", week=3, team="CIN")
 
 The result maps available full-game stat names, such as `passing_yards`, to
 `value`, `kind`, `source`, and `books`. A `line` is a bookmaker over/under threshold;
-`probability` is the implied chance of at least one touchdown, sack, or
-interception from yes odds.
+`probability` is the implied chance of at least one touchdown, sack,
+interception, or safety from yes odds.
 No matching pregame market returns an empty dictionary. This uses the same
 weekly slate cache as lineup optimization.
 
@@ -498,7 +498,21 @@ Sacks and interceptions use the chance of at least one as a one-event
 estimate, falling back to the over/under line. Other scored stats, such as
 forced fumbles and passes defended, retain their Sleeper projections.
 Without a scored market, `prop_score` stays `None` and the optimizer ranks
-the defender by projected points. Team defenses (`DEF`) are scored separately.
+the defender by projected points.
+
+Kickers and team defenses also use league scoring in both the optimizer
+and roster reports. The following adjustments affect only `prop_score`.
+
+- **Kicker (`K`)** uses made field goal and extra point lines. Field goals
+  retain Sleeper's projected distance mix, and projected misses still count.
+  A total kicking points line can fill a missing line using three points per
+  field goal and one per extra point. When only the total is available, the
+  optimizer preserves Sleeper's projected split between the two.
+- **Defense and special teams (`DEF`)** uses the opponent's team totals as
+  estimates of points and yards allowed, applying the league's scoring tiers.
+  Opponent points can include return scores that Sleeper excludes. Team sack
+  lines and safety odds apply to the defense itself. Other stats, including
+  takeaways and touchdowns, retain their Sleeper projections.
 
 `set_optimal_lineup` uses the same ranking while keeping starters whose games
 have begun in their current slots. Players from started games cannot enter
@@ -559,6 +573,7 @@ between runs. The read/check/click sequence is not atomic with other actors.
 - `src/sleeper_sdk/__init__.py`: public helpers and the `AuthStatus` result type.
 - `auth.py`: interactive sign-in, passkey enrollment/recovery, and private storage.
 - `_api.py`: private public-API reads and validation for swaps and team reports.
+- `_scoring.py` calculates league projections and scoring adjustments for defenders, D/ST, and kickers.
 - `lineup.py`: verified UI exchanges, one at a time or batched in one session.
 - `team.py`: read-only roster report of eligible slots and weekly projections.
 - `prop_report.py`: read-only roster props and projection provenance.

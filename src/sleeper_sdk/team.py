@@ -8,11 +8,11 @@ from ._api import (
     _fantasy_positions,
     _lineup_slots,
     _players,
-    _projected_points,
     _projections,
     _team_snapshot,
     _team_starters,
 )
+from ._scoring import _projected_points
 
 _FLEX_ELIGIBLE = {
     "FLEX": {"RB", "WR", "TE"},
@@ -130,7 +130,11 @@ async def team(
                 )
             positions = _fantasy_positions(record, player_id)
             points = _projected_points(
-                projections.get(player_id), player_id, points_field, scoring_settings
+                projections.get(player_id),
+                player_id,
+                points_field,
+                scoring_settings,
+                position=record.get("position"),
             )
             slot = current.get(player_id)
             if slot is None and starters is not None:

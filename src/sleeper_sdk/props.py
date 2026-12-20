@@ -29,9 +29,18 @@ _IDP_STAT_FIELDS = {
     "defense_interceptions": "idp_int",
 }
 _IDP_ANYTIME = {"defense_sacks", "defense_interceptions"}
+_KICKER_FIELDS = {"fieldGoals_made": "fgm", "extraPoints_kicksMade": "xpm"}
+_KICKER_STATS = (*_KICKER_FIELDS, "kicking_totalPoints")
+_DEF_MARKETS = {
+    "points": "points_allowed",
+    "yards": "yards_allowed",
+    "defense_sacks": "team_sacks",
+    "defense_safeties": "team_safeties",
+}
 _STATS = frozenset(
     {
         *_IDP_STAT_FIELDS,
+        *_KICKER_STATS,
         "passing_yards",
         "passing_touchdowns",
         "rushing_yards",
@@ -67,7 +76,7 @@ class PlayerMarket(TypedDict):
     props: dict[str, PropEstimate]
 
 
-WeeklyProps = dict[str, PlayerMarket]  # SportsGameOdds playerID -> market
+WeeklyProps = dict[str, PlayerMarket]  # SportsGameOdds playerID or DEF:<team>
 
 
 def _api_key() -> str:
@@ -233,20 +242,49 @@ def _event_team_codes(event: dict) -> set[str]:
     return codes
 
 
+def _add_defense_prop(markets: WeeklyProps, event: dict, odd: dict) -> None:
+    side = odd.get("statEntityID")
+    stat = odd.get("statID")
+    if side not in ("home", "away") or stat not in _DEF_MARKETS:
+        return
+    # A team's scoring and yardage totals belong to the opposing D/ST.
+    if stat in ("points", "yards"):
+        side = "away" if side == "home" else "home"
+    teams = event.get("teams")
+    team = teams.get(side) if isinstance(teams, dict) else None
+    names = team.get("names") if isinstance(team, dict) else None
+    if not isinstance(names, dict) or not isinstance(names.get("short"), str):
+        return
+    estimate = _estimate(odd)
+    if estimate is None or (estimate["kind"] != "line" and stat != "defense_safeties"):
+        return
+    code = _team_code(names["short"])
+    market = markets.setdefault(
+        f"DEF:{code}",
+        {"name": str(names.get("long") or code), "team": code, "props": {}},
+    )
+    field = _DEF_MARKETS[stat]
+    if field not in market["props"] or estimate["kind"] == "probability":
+        market["props"][field] = estimate
+
+
 def _add_event_props(markets: WeeklyProps, event: dict) -> None:
     players, odds = event.get("players"), event.get("odds")
-    if not isinstance(players, dict) or not isinstance(odds, dict):
+    if not isinstance(odds, dict):
         return
     for odd in odds.values():
-        if not isinstance(odd, dict):
+        if not isinstance(odd, dict) or odd.get("periodID") != "game":
             continue
         player_id = odd.get("playerID") or odd.get("statEntityID")
         stat = odd.get("statID")
+        if player_id in ("home", "away") and isinstance(stat, str):
+            _add_defense_prop(markets, event, odd)
+            continue
         if (
-            not isinstance(player_id, str)
+            not isinstance(players, dict)
+            or not isinstance(player_id, str)
             or not isinstance(stat, str)
             or stat not in _STATS
-            or odd.get("periodID") != "game"
         ):
             continue
         player = players.get(player_id)
@@ -254,9 +292,11 @@ def _add_event_props(markets: WeeklyProps, event: dict) -> None:
             continue
         estimate = _estimate(odd)
         if estimate is None or (
-            stat in _IDP_STAT_FIELDS
-            and stat not in _IDP_ANYTIME
-            and estimate["kind"] != "line"
+            estimate["kind"] != "line"
+            and (
+                stat in _KICKER_STATS
+                or (stat in _IDP_STAT_FIELDS and stat not in _IDP_ANYTIME)
+            )
         ):
             continue
         market = markets.setdefault(
@@ -401,13 +441,20 @@ def _normalized_name(name: str) -> str:
 
 
 def _props_for_player(
-    markets: WeeklyProps, full_name: str, team: str | None = None
+    markets: WeeklyProps,
+    full_name: str,
+    team: str | None = None,
+    *,
+    position: str | None = None,
 ) -> dict[str, PropEstimate]:
     """Resolve a Sleeper player by name and, when needed, team abbreviation.
 
     Ambiguous or unmatched names return no props rather than borrowing another
     player's odds. Pass ``record['team']`` from Sleeper when available.
     """
+    if position == "DEF":
+        defense = markets.get(f"DEF:{_team_code(team)}") if team else None
+        return defense["props"].copy() if defense else {}
     name = _normalized_name(full_name)
     matches = [
         market
